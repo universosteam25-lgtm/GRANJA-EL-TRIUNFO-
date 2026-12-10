@@ -1,6 +1,7 @@
-/* Guarda la página y las librerías de Firebase para poder abrir la app sin internet */
-const C='granja-v4';
-self.addEventListener('install',()=>self.skipWaiting());
+/* Guarda la página, el ícono y las librerías de Firebase para poder abrir la app sin internet */
+const C='granja-v16';
+const BASE=['./','./index.html','./manifest.webmanifest','./icon-192.png','./icon-512.png','./apple-touch-icon.png','./favicon.png'];
+self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>Promise.allSettled(BASE.map(u=>c.add(u)))).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>e.waitUntil(
   caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim())
 ));
