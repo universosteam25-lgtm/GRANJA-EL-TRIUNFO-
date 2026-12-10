@@ -24,6 +24,8 @@ body.lock{overflow:hidden}
 </style>
 </head>
 <body>
+<script>try{var _l=JSON.parse(localStorage.getItem('granja_lock')||'null');if(_l&&_l.id)document.documentElement.classList.add('locked');}catch(e){}</script>
+<div id="lock" role="dialog" aria-label="App bloqueada"><div class="gbox"><div class="glogo" role="img" aria-label="El Triunfo"></div><h1>App bloqueada</h1><p class="mut" id="lock-msg">Desbloquéala con la huella, el rostro, el patrón o el PIN de tu teléfono.</p><div style="display:grid;gap:10px;margin-top:16px"><button class="btn" type="button" id="lock-go">🔓 Desbloquear</button><button class="btn ghost" type="button" id="lock-off" hidden>Ahora no</button><button class="btn ghost" type="button" data-act="logout">Cerrar sesión</button></div></div></div>
 
 <style>
 header.top{background:linear-gradient(120deg,#d9ccfb,#ffd9c4);color:#3b2a66;padding:12px 14px;display:flex;align-items:center;gap:10px}
@@ -159,7 +161,7 @@ footer.f{max-width:1000px;margin:0 auto;padding:0 14px 20px;color:var(--mut);fon
 </style>
 
 <main id="app"></main>
-<footer class="f">v16 · los datos se guardan en la nube y en este dispositivo (⚙️ para copia de seguridad y cerrar sesión)</footer>
+<footer class="f">v17 · los datos se guardan en la nube y en este dispositivo (⚙️ para copia de seguridad y cerrar sesión)</footer>
 
 <style>
 .overlay{position:fixed;inset:0;background:rgba(20,18,10,.55);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px}
@@ -261,6 +263,13 @@ body.printing{overflow:hidden}
 #gate h1{margin:6px 0 0;font-size:24px;color:var(--pri-t)}
 #gate form{display:grid;gap:12px;text-align:left;margin-top:18px}
 #gate .btn{justify-content:center}
+#lock{position:fixed;inset:0;z-index:300;background:radial-gradient(circle at 20% 10%,var(--t1),transparent 55%),radial-gradient(circle at 85% 90%,var(--t2),transparent 55%),var(--bg);display:none;align-items:center;justify-content:center;padding:20px;overflow:auto;text-align:center}
+html.locked #lock{display:flex}
+html.locked body>:not(#lock):not(script){visibility:hidden}
+#lock .gbox{max-width:360px;width:100%}
+#lock .glogo{width:150px;height:150px;margin:0 auto 4px;background:var(--logo) center/contain no-repeat}
+#lock h1{margin:6px 0 0;font-size:24px;color:var(--pri-t)}
+#lock .btn{justify-content:center}
 </style>
 <div id="printOverlay" hidden></div>
 
@@ -300,11 +309,93 @@ const Cloud={user:null,ready:false,push:null,statusText:'',lastError:'',lastOk:n
   getDb:()=>db,
   apply(d){db=d;migrar();render();if(typeof M!=='undefined'&&M&&M.type==='ficha')renderSheet();}};
 function save(){if(Cloud.push)Cloud.push();}
+/* ===== Bloqueo con el desbloqueo del teléfono (huella, rostro, patrón o PIN) =====
+   Se activa solo, sin configurar. Se verifica en este teléfono (WebAuthn); no guarda ninguna clave tuya. */
+const Lock=(()=>{
+  const K='granja_lock',KO='granja_lock_off',GRACE=60000;
+  let hiddenAt=0,busy=false,enrolling=false,okSupport=null;
+  const rd=()=>{try{return JSON.parse(localStorage.getItem(K)||'null');}catch(e){return null;}};
+  const b64=u=>btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  const unb=t=>Uint8Array.from(atob(t.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+  const el=id=>document.getElementById(id),root=document.documentElement;
+  const ttl=t=>{const h=document.querySelector('#lock h1');if(h)h.textContent=t;};
+  const msg=(t,bad)=>{const m=el('lock-msg');if(m){m.textContent=t;m.style.color=bad?'var(--bad)':'';}};
+  async function soporta(){
+    if(okSupport!==null)return okSupport;
+    try{okSupport=!!(window.PublicKeyCredential&&window.isSecureContext&&await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());}catch(e){okSupport=false;}
+    return okSupport;
+  }
+  async function enroll(){
+    if(!await soporta())return false;
+    enrolling=true;
+    try{
+      const em=(Cloud.user&&Cloud.user.email)||(document.getElementById('lg-email')&&document.getElementById('lg-email').value)||'usuario';
+      const c=await navigator.credentials.create({publicKey:{challenge:rnd(32),rp:{name:'Granja El Triunfo'},user:{id:rnd(16),name:em,displayName:em},
+        pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:60000,attestation:'none',
+        authenticatorSelection:{authenticatorAttachment:'platform',userVerification:'required',residentKey:'discouraged'}}});
+      localStorage.setItem(K,JSON.stringify({id:b64(c.rawId),uid:Cloud.user?Cloud.user.uid:''}));localStorage.removeItem(KO);return true;
+    }catch(e){return false;}finally{enrolling=false;}
+  }
+  async function verify(){
+    const r=rd();if(!r)return true;
+    try{await navigator.credentials.get({publicKey:{challenge:rnd(32),timeout:60000,userVerification:'required',allowCredentials:[{type:'public-key',id:unb(r.id),transports:['internal']}]}});return true;}
+    catch(e){return e&&e.name==='NotAllowedError'?'cancel':'error';}
+  }
+  async function unlock(auto){
+    if(busy)return;busy=true;
+    const r=await verify();busy=false;
+    if(r===true){root.classList.remove('locked');el('lock-off').hidden=true;hiddenAt=0;return;}
+    if(r==='cancel'&&auto)return;
+    if(r==='cancel')msg('No se pudo verificar. Toca «Desbloquear» para intentarlo de nuevo.',true);
+    else msg('Este teléfono ya no reconoce la protección (¿cambiaste el bloqueo de pantalla?). Cierra sesión y vuelve a entrar.',true);
+  }
+  function lock(){if(!rd())return;ttl('App bloqueada');msg('Desbloquéala con la huella, el rostro, el patrón o el PIN de tu teléfono.');el('lock-off').hidden=true;root.classList.add('locked');setTimeout(()=>unlock(true),150);}
+  /* primera vez en este teléfono: ofrece activar la protección con un toque */
+  async function ofrecer(){
+    if(enrolling||rd()||localStorage.getItem(KO)||sessionStorage.getItem('granja_lock_skip')||!await soporta())return;
+    msg('Protege la información: la app se bloqueará al salir y se abrirá con la huella, el rostro, el patrón o el PIN de tu teléfono.');
+    ttl('Protege tu app');el('lock-go').textContent='🔒 Activar protección';el('lock-go').dataset.mode='enroll';el('lock-off').hidden=false;root.classList.add('locked');
+  }
+  document.addEventListener('click',async e=>{
+    if(e.target.closest('#lock-off')){sessionStorage.setItem('granja_lock_skip','1');root.classList.remove('locked');el('lock-go').dataset.mode='';el('lock-go').textContent='🔓 Desbloquear';ttl('App bloqueada');return;}
+    if(e.target.closest('#lock-go')){
+      const b=el('lock-go');
+      if(b.dataset.mode==='enroll'){if(await enroll()){b.dataset.mode='';ttl('App bloqueada');b.textContent='🔓 Desbloquear';el('lock-off').hidden=true;root.classList.remove('locked');toast('Protección activada ✓');}else msg('No se pudo activar. Intenta de nuevo o toca «Ahora no».',true);}
+      else unlock(false);
+    }
+  });
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='hidden'){hiddenAt=Date.now();return;}
+    if(hiddenAt&&Date.now()-hiddenAt>=GRACE&&rd()&&Cloud.user)lock();
+  });
+  return {
+    /* se llama al terminar de cargar los datos */
+    ready(){const r=rd(),r0=r;if(r&&Cloud.user&&r.uid&&r.uid!==Cloud.user.uid){localStorage.removeItem(K);root.classList.remove('locked');}
+      if(rd()){if(r0&&!r0.uid&&Cloud.user){r0.uid=Cloud.user.uid;localStorage.setItem(K,JSON.stringify(r0));}if(root.classList.contains('locked')&&!busy&&el('lock-go').dataset.mode!=='enroll')unlock(true);}else ofrecer();},
+    /* al iniciar sesión: intenta activarla sola */
+    async auto(){if(!rd()&&!localStorage.getItem(KO)){const ok=await enroll();if(!ok&&Cloud.ready)ofrecer();}},
+    off(){root.classList.remove('locked');},
+    clear(){try{localStorage.removeItem(K);}catch(e){}root.classList.remove('locked');},
+    activo:()=>!!rd(),
+    async quitar(){localStorage.removeItem(K);localStorage.setItem(KO,'1');},
+    async poner(){localStorage.removeItem(KO);return enroll();},
+    soporta
+  };
+})();
+async function autoRelleno(){
+  try{if(!window.PasswordCredential)return;
+    const c=await navigator.credentials.get({password:true,mediation:'optional'});
+    const f=document.getElementById('loginForm');
+    if(c&&c.password&&f&&!f.elements.email.value){f.elements.email.value=c.id;f.elements.pass.value=c.password;}
+  }catch(e){}
+}
 const Gate={
   hide(){document.getElementById('gate').hidden=true;},
   show(kind,msg,extra){
     const g=document.getElementById('gate'),b=document.getElementById('gate-body');g.hidden=false;
-    if(kind==='login')b.innerHTML='<form id="loginForm" novalidate><label>Correo<input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false"></label><label>Contraseña<input name="pass" type="password" autocomplete="current-password"></label><p id="login-err" class="small" style="color:var(--bad);margin:0;min-height:18px" role="alert"></p><button class="btn" type="submit">Entrar</button><button class="btn ghost" type="button" data-act="reset-pass">Olvidé mi contraseña</button></form>';
+    if(kind==='login')b.innerHTML='<form id="loginForm" novalidate><label>Correo<input name="email" id="lg-email" type="email" autocomplete="username" autofocus inputmode="email" autocapitalize="off" spellcheck="false"></label><label>Contraseña<input name="pass" id="lg-pass" type="password" autocomplete="current-password"></label><p id="login-err" class="small" style="color:var(--bad);margin:0;min-height:18px" role="alert"></p><button class="btn" type="submit">Entrar</button><button class="btn ghost" type="button" data-act="reset-pass">Olvidé mi contraseña</button></form>';
+    if(kind==='login')autoRelleno();
     else if(kind==='error')b.innerHTML='<p style="color:var(--bad);font-weight:600;margin-top:16px">'+esc(msg)+'</p>'+(extra||'')+'<div style="display:grid;gap:10px;margin-top:14px"><button class="btn ghost" data-act="reload">Reintentar</button><button class="btn ghost" data-act="logout">Cerrar sesión</button></div>';
     else b.innerHTML='<p class="mut" style="margin-top:16px">'+esc(msg||'Cargando…')+'</p>';
   }};
@@ -1040,7 +1131,7 @@ function datosBody(){
   const old=localOld(),u=Cloud.user||{};
   return `<div class="card soft" style="margin-bottom:12px"><div class="small">Sesión: <b>${esc(u.email||'')}</b></div><div class="small mut" style="word-break:break-all">UID: ${esc(u.uid||'')}</div><div class="small mut">${esc(Cloud.statusText||'')}</div><div class="small mut">Última confirmación de la nube: ${Cloud.lastOk?Cloud.lastOk.toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'}):'—'} · versión 13</div></div>
   <p class="small mut" style="margin-top:0">Los datos se guardan en la nube y en este dispositivo. Sin internet se guardan aquí y se envían solos cuando vuelve la conexión.</p>
-  <div style="display:grid;gap:10px">${old?'<button class="btn acc" data-act="upload-old">⬆️ Subir a la nube los datos de prueba de este navegador</button>':''}<button class="btn ghost" data-act="reconnect">🔄 Reconectar con la nube</button><button class="btn ghost" data-act="backup">💾 Copia de seguridad / restaurar</button><button class="btn del" data-act="wipe">Borrar todos los datos</button><button class="btn ghost" data-act="logout">Cerrar sesión</button></div>`;
+  <div style="display:grid;gap:10px">${old?'<button class="btn acc" data-act="upload-old">⬆️ Subir a la nube los datos de prueba de este navegador</button>':''}<button class="btn ghost" data-act="reconnect">🔄 Reconectar con la nube</button><button class="btn ghost" data-act="lock-toggle">${Lock.activo()?'🔓 Quitar bloqueo con el teléfono':'🔒 Activar bloqueo con el teléfono'}</button><button class="btn ghost" data-act="backup">💾 Copia de seguridad / restaurar</button><button class="btn del" data-act="wipe">Borrar todos los datos</button><button class="btn ghost" data-act="logout">Cerrar sesión</button></div>`;
 }
 let instPrompt=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();instPrompt=e;});
@@ -1609,6 +1700,7 @@ document.addEventListener('click',async e=>{
     case 'wipe':if(await ask('¿Borrar TODOS los datos? Se borran de la nube y de todos los dispositivos. No se puede deshacer.','Borrar todo')){db=emptyDb();save();S.loteId=null;closeSheet();render();toast('Datos borrados');}break;
     case 'reconnect':if(Cloud.reconnect)Cloud.reconnect();break;
     case 'logout':if(Cloud.logout)Cloud.logout();break;
+    case 'lock-toggle':(async()=>{if(Lock.activo()){await Lock.quitar();toast('Bloqueo quitado');}else if(await Lock.poner())toast('Bloqueo activado ✓');else toast('Este teléfono no permite el bloqueo');renderSheet();})();break;
     case 'reset-pass':if(Cloud.reset)Cloud.reset();break;
     case 'reload':location.reload();break;
     case 'upload-old':{
@@ -1744,7 +1836,7 @@ function start(){
       pend[c]=snap.metadata.hasPendingWrites;
       loaded.add(c);
       if(loaded.size===COLS.length){
-        if(!Cloud.ready){clearTimeout(slow);Cloud.ready=true;Cloud.push=push;Cloud.apply(unflat());Gate.hide();}
+        if(!Cloud.ready){clearTimeout(slow);Cloud.ready=true;Cloud.push=push;Cloud.apply(unflat());Gate.hide();Lock.ready();}
         else if(remote)Cloud.apply(unflat());
       }
       status();
@@ -1759,12 +1851,12 @@ function start(){
 /* --- sesión --- */
 Au.onAuthStateChanged(auth,user=>{
   stop();Cloud.ready=false;Cloud.push=null;
-  if(!user){Cloud.user=null;Cloud.apply(emptyDb());Gate.show('login');return;}
+  if(!user){Cloud.user=null;Lock.off();Cloud.apply(emptyDb());Gate.show('login');return;}
   Cloud.user={email:user.email||'',uid:user.uid};
   Gate.show('loading','Cargando tus datos…');
   start();
 });
-Cloud.logout=async()=>{try{await Au.signOut(auth);}catch(e){toast('No se pudo cerrar la sesión');}closeSheet();};
+Cloud.logout=async()=>{try{await Au.signOut(auth);Lock.clear();}catch(e){toast('No se pudo cerrar la sesión');}closeSheet();};
 const authMsg=c=>({'auth/invalid-credential':'Correo o contraseña incorrectos','auth/wrong-password':'Correo o contraseña incorrectos','auth/user-not-found':'Correo o contraseña incorrectos','auth/invalid-email':'Ese correo no es válido','auth/too-many-requests':'Demasiados intentos. Espera unos minutos e intenta de nuevo','auth/network-request-failed':'Sin conexión a internet','auth/operation-not-allowed':'El ingreso con correo no está activado en Firebase','auth/user-disabled':'Este usuario está deshabilitado'}[c]||'No se pudo entrar ('+c+')');
 document.addEventListener('submit',async e=>{
   if(e.target.id!=='loginForm')return;
@@ -1772,7 +1864,9 @@ document.addEventListener('submit',async e=>{
   const f=e.target,em=f.elements.email.value.trim(),pw=f.elements.pass.value,err=document.getElementById('login-err'),btn=f.querySelector('button[type=submit]');
   if(!em||!pw){err.textContent='Escribe tu correo y tu contraseña';return;}
   err.textContent='';btn.disabled=true;btn.textContent='Entrando…';
-  try{await Au.signInWithEmailAndPassword(auth,em,pw);}
+  try{await Au.signInWithEmailAndPassword(auth,em,pw);
+    try{if(window.PasswordCredential)await navigator.credentials.store(new PasswordCredential({id:em,password:pw,name:em}));}catch(_){}
+    Lock.auto();}
   catch(x){err.textContent=authMsg(x.code||'');btn.disabled=false;btn.textContent='Entrar';}
 });
 Cloud.reset=async()=>{
